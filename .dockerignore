@@ -5,4 +5,5 @@ bin
 scripts
 *.md
 AGENTS.md
+marketing/
 Makefile

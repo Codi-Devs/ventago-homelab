@@ -1,0 +1,28 @@
+name: ventago-marketing
+services:
+  collector:
+    build: .
+    restart: unless-stopped
+    user: "10001:${REPORT_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.50
+    volumes:
+      - ${MARKETING_ROOT:?set MARKETING_ROOT}/private:/run/private:ro
+      - ${MARKETING_ROOT}/reports:/reports
+      - ${MARKETING_ROOT}/backups:/backups
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/private/adc.json
+      GOOGLE_READER: ${GOOGLE_READER:?set the read-only Google account}
+      GA4_PROPERTY_ID: ${GA4_PROPERTY_ID:?set GA4_PROPERTY_ID}
+      NR_ACCOUNT_ID: ${NR_ACCOUNT_ID:?set NR_ACCOUNT_ID}
+      NR_REGION: ${NR_REGION:-us}
+      NR_DAYS: ${NR_DAYS:-29}
+      AGE_RECIPIENT: ${AGE_RECIPIENT:?set the backup public key}
+    networks: [lab]
+networks:
+  lab:
+    name: ventago-lab_default
+    external: true
