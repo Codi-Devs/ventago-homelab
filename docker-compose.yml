@@ -47,6 +47,27 @@ services:
     networks:
       - ventago-lab
 
+  collector:
+    profiles: [marketing]
+    build: ./marketing
+    restart: unless-stopped
+    user: "10001:${REPORT_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.50
+    volumes:
+      - ${MARKETING_ROOT:-/var/lib/ventago-marketing}/private:/run/private:ro
+      - ${MARKETING_ROOT:-/var/lib/ventago-marketing}/reports:/reports
+      - ${MARKETING_ROOT:-/var/lib/ventago-marketing}/backups:/backups
+    environment:
+      NR_ACCOUNT_ID: "${NR_ACCOUNT_ID:-}"
+      NR_REGION: ${NR_REGION:-us}
+      NR_DAYS: ${NR_DAYS:-29}
+      AGE_RECIPIENT: "${AGE_RECIPIENT:-}"
+    networks: [ventago-lab]
+
 volumes:
   homelab_mysql:
 
