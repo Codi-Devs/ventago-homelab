@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import collect
 import pymysql
@@ -15,53 +15,47 @@ NOW = datetime(2026, 12, 19, 6, tzinfo=timezone.utc)
 DAY = NOW.date()
 
 
+def payment(n):
+    return dict(
+        event="paid", channel="google", campaign="none", count=n, baseCents=n * 6000, taxCents=n * 420
+    )
+
+
 class Collector(unittest.TestCase):
-    @patch.dict(os.environ, NR_DAYS="29")
-    def test_due_and_resume(self):
-        window = collect.window
-        prev = (DAY, NOW)
-        self.assertIsNone(window("conversions", prev, NOW + timedelta(hours=5), False))
-        self.assertEqual(window("conversions", prev, NOW + timedelta(hours=6), False)[1], DAY)
-        self.assertEqual(window("conversions", prev, NOW, True)[0], DAY - timedelta(days=1))
-        self.assertEqual(window("seo", None, NOW, False)[1], date(2026, 12, 15))
-        self.assertIsNone(window("overview", (date(2026, 12, 18), NOW), NOW, False))
-        old = (date(2026, 8, 1), NOW - timedelta(days=140))
-        self.assertEqual(window("conversions", old, NOW, False)[0], date(2026, 11, 21))
-        self.assertEqual(window("traffic", old, NOW, False)[0], date(2026, 7, 30))
+    @patch.dict(os.environ, NR_DAYS="5")
+    def test_closed_days_and_replay(self):
+        yesterday = DAY - collect.DAY
+        self.assertEqual(collect.window(None, NOW), (DAY - 5 * collect.DAY, yesterday))
+        self.assertIsNone(collect.window((yesterday, NOW), NOW))
+        self.assertEqual(
+            collect.window((yesterday, NOW), NOW + 3 * collect.DAY),
+            (yesterday, yesterday + 3 * collect.DAY),
+        )
+        self.assertEqual(
+            collect.window((yesterday, NOW), NOW + 10 * collect.DAY)[0], DAY + 5 * collect.DAY
+        )
+        self.assertEqual(collect.window(None, NOW - timedelta(hours=2))[1], yesterday - collect.DAY)
+        self.assertEqual(collect.window((yesterday, NOW), NOW, True), collect.window(None, NOW))
 
-    @patch.dict(os.environ, GA4_PROPERTY_ID="1")
-    @patch("sources.post")
-    def test_ga(self, post):
-        post.return_value = {
-            "rowCount": 2,
-            "metadata": {"timeZone": "America/Panama"},
-            "rows": [
-                {
-                    "dimensionValues": [{"value": "/private?ticket=hidden"}],
-                    "metricValues": [{"value": "1"}] * 3,
-                }
-            ],
-        }
-        rows, limited = sources.analytics(None, "pages", DAY)
-        self.assertTrue(limited)
-        self.assertEqual(rows[0]["pagePath"], "unclassified")
-        self.assertNotIn("hidden", str(rows))
-        post.return_value["metadata"]["timeZone"] = "UTC"
+    @patch("sources.client")
+    @patch("storage.state")
+    @patch("storage.save")
+    def test_once_and_incomplete(self, save, state, client):
+        state.return_value = (DAY - collect.DAY, NOW)
+        collect.sync(None, NOW)
+        client.assert_not_called()
+        with patch("sources.conversions", return_value={}):
+            with self.assertRaises(ValueError):
+                collect.sync(None, NOW + collect.DAY)
+        save.assert_not_called()
+
+    def test_scope(self):
         with self.assertRaises(ValueError):
-            sources.analytics(None, "pages", DAY)
-
-    @patch("sources.post")
-    def test_search(self, post):
-        post.return_value = {
-            "rows": [
-                dict(keys=[k], clicks=1, impressions=2, position=1.1, ctr=0.5)
-                for k in ["hidden@example.org", "firma electrónica"]
-            ]
-        }
-        rows, limited = sources.search(None, "keywords", DAY)
-        self.assertTrue(limited)
-        self.assertEqual([r["key"] for r in rows], ["firma electrónica"])
-        self.assertEqual(post.call_args.args[2]["dataState"], "final")
+            storage.save(None, "seo", {}, NOW)
+        with patch("sources.secret", return_value="fake") as secret:
+            with sources.client() as client:
+                self.assertFalse(client.trust_env)
+            secret.assert_called_once_with("newrelic")
 
     @patch.dict(os.environ, NR_ACCOUNT_ID="1")
     @patch("sources.post")
@@ -84,33 +78,6 @@ class Collector(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sources.conversions(None, DAY, DAY, NOW)
 
-    @patch("sources.google.auth.default", return_value=(object(), None))
-    @patch("sources.impersonated_credentials.Credentials")
-    @patch("sources.AuthorizedSession")
-    @patch.dict(os.environ, GOOGLE_READER="123-compute@developer.gserviceaccount.com")
-    def test_scopes(self, session, credentials, default):
-        for name, scope in [("GA4", "analytics.readonly"), ("Search Console", "webmasters.readonly")]:
-            sources.client(name)
-            self.assertEqual(
-                credentials.call_args.kwargs["target_scopes"],
-                ["https://www.googleapis.com/auth/" + scope],
-            )
-            self.assertEqual(credentials.call_args.kwargs["lifetime"], 300)
-        self.assertEqual(session.call_count, 2)
-
-    @patch("storage.state", return_value=None)
-    @patch("storage.save")
-    @patch("collect.pull")
-    def test_failure_isolated(self, pull, save, _):
-        def pull_one(report, start, end, now):
-            if report == "seo":
-                raise RuntimeError("hidden")
-            return {start + timedelta(days=i): ([], False) for i in range((end - start).days + 1)}
-
-        pull.side_effect = pull_one
-        self.assertEqual(collect.sync(Mock(), NOW), ["seo"])
-        self.assertEqual(save.call_count, 8)
-
 
 @unittest.skipUnless(os.environ.get("TEST_MYSQL_PORT"), "local disposable MySQL only")
 class Integration(unittest.TestCase):
@@ -128,19 +95,24 @@ class Integration(unittest.TestCase):
                 autocommit=True,
             ) as db,
         ):
-            old = storage.state(db, "events")
-            record = {DAY: ([{"eventCount": 1}], False)}
+            old = storage.state(db, "conversions")
+            record = {DAY: ([payment(1)], False)}
             with patch("storage.publish", side_effect=OSError()):
                 with self.assertRaises(OSError):
-                    storage.save(db, "events", record, NOW - timedelta(days=1))
-            self.assertEqual(storage.state(db, "events"), old)
+                    storage.save(db, "conversions", record, NOW - timedelta(days=1))
+            self.assertEqual(storage.state(db, "conversions"), old)
             for n in (2, 2):
-                storage.save(db, "events", {DAY: ([{"eventCount": n}], False)}, NOW)
-            self.assertEqual(storage.state(db, "events"), (DAY, NOW))
+                storage.save(db, "conversions", {DAY: ([payment(n)], False)}, NOW)
+            self.assertEqual(storage.state(db, "conversions"), (DAY, NOW))
             with self.assertRaises(pymysql.Error):
-                storage.save(db, "events", {DAY: ([], False), DAY + timedelta(days=1): ([], None)}, NOW)
-            self.assertEqual(storage.state(db, "events"), (DAY, NOW))
-            self.assertEqual(len([r for r in storage.history(db) if r[0] == "events"]), 1)
+                storage.save(
+                    db,
+                    "conversions",
+                    {DAY: ([payment(3)], False), DAY + timedelta(days=1): ([], None)},
+                    NOW,
+                )
+            self.assertEqual(storage.state(db, "conversions"), (DAY, NOW))
+            self.assertEqual(len([r for r in storage.history(db) if r[0] == "conversions"]), 1)
             key = Path(tmp) / "key"
             subprocess.run(["age-keygen", "-o", str(key)], check=True, stderr=subprocess.DEVNULL)
             public = subprocess.check_output(["age-keygen", "-y", str(key)], text=True).strip()
@@ -149,16 +121,16 @@ class Integration(unittest.TestCase):
             raw = subprocess.check_output(
                 ["age", "-d", "-i", str(key), str(next(storage.BACKUP_DIR.glob("*.age")))]
             )
-            self.assertIn(b'"eventCount":2', raw)
+            self.assertIn(b'"count":2', raw)
             with self.assertRaises(RuntimeError):
                 storage.restore(db, raw.splitlines())
             with patch.object(storage, "REPORT_DIR", Path(tmp) / "restored"):
                 storage.republish(db)
                 self.assertIn(
-                    '"eventCount":2', (storage.REPORT_DIR / "events" / f"{DAY}.json").read_text()
+                    '"count":2', (storage.REPORT_DIR / "conversions" / f"{DAY}.json").read_text()
                 )
-            storage.save(db, "conversions", {DAY: ([{"event": "paid"}], False)}, NOW)
+
             with self.assertRaises(ValueError):
                 storage.save(db, "conversions", {DAY: ([], False)}, NOW)
             storage.republish(db)
-            self.assertTrue((storage.REPORT_DIR / "events" / f"{DAY}.json").exists())
+            self.assertTrue((storage.REPORT_DIR / "conversions" / f"{DAY}.json").exists())

@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pymysql
-from catalog import REPORTS
+from catalog import REPORTS, aggregate
 from sources import secret
 
 REPORT_DIR = Path("/reports")
@@ -37,6 +37,8 @@ def database():
 
 
 def state(db, report):
+    if report not in REPORTS:
+        raise ValueError("unexpected report")
     with db.cursor() as cur:
         cur.execute("SELECT through_day,completed_at FROM sync_state WHERE report=%s", (report,))
         row = cur.fetchone()
@@ -72,7 +74,7 @@ def publish(record):
         day=str(day),
         collected=stamp.replace(tzinfo=timezone.utc).isoformat(),
         limited=bool(limited),
-        rows=json.loads(metrics),
+        rows=[aggregate(row) for row in json.loads(metrics)],
     )
     payload = encode(data).encode()
     if len(payload) > 512000:
@@ -81,20 +83,24 @@ def publish(record):
 
 
 def save(db, report, days, stamp):
+    if report not in REPORTS:
+        raise ValueError("unexpected report")
     utc = stamp.astimezone(timezone.utc).replace(tzinfo=None)
-    records = [(report, day, utc, limited, encode(rows)) for day, (rows, limited) in days.items()]
+    records = [
+        (report, day, utc, limited, encode([aggregate(row) for row in rows]))
+        for day, (rows, limited) in days.items()
+    ]
     db.begin()
     try:
         with db.cursor() as cur:
-            if report == "conversions":
-                # A partial retention window or missing stream must never erase a known payment day.
-                cur.execute(
-                    "SELECT report_day FROM daily_reports WHERE report=%s AND report_day BETWEEN %s AND %s AND JSON_LENGTH(metrics)>0",
-                    (report, min(days), max(days)),
-                )
-                for (day,) in cur:
-                    if not days[day][0]:
-                        raise ValueError("missing historical conversions")
+            # A partial retention window or missing stream must never erase a known payment day.
+            cur.execute(
+                "SELECT report_day FROM daily_reports WHERE report=%s AND report_day BETWEEN %s AND %s AND JSON_LENGTH(metrics)>0",
+                (report, min(days), max(days)),
+            )
+            for (day,) in cur:
+                if not days[day][0]:
+                    raise ValueError("missing historical conversions")
             for record in records:
                 cur.execute(
                     """INSERT INTO daily_reports (report,report_day,collected_at,limited,metrics)
@@ -121,7 +127,7 @@ def save(db, report, days, stamp):
 def history(db):
     with db.cursor(pymysql.cursors.SSCursor) as cur:
         cur.execute(
-            "SELECT report,report_day,collected_at,limited,metrics FROM daily_reports ORDER BY report,report_day"
+            "SELECT report,report_day,collected_at,limited,metrics FROM daily_reports WHERE report='conversions' ORDER BY report_day"
         )
         yield from cur
 
@@ -149,7 +155,13 @@ def backup(db, day):
         ) as proc:
             with proc.stdin:
                 for report, key, stamp, limited, rows in history(db):
-                    line = [report, str(key), stamp.isoformat(), limited, json.loads(rows)]
+                    line = [
+                        report,
+                        str(key),
+                        stamp.isoformat(),
+                        limited,
+                        [aggregate(row) for row in json.loads(rows)],
+                    ]
                     proc.stdin.write((encode(line) + "\n").encode())
             if proc.wait() != 0:
                 raise RuntimeError("age")
@@ -179,7 +191,7 @@ def restore(db, stream):
                         date.fromisoformat(day),
                         datetime.fromisoformat(timestamp),
                         limited,
-                        encode(rows),
+                        encode([aggregate(row) for row in rows]),
                     ),
                 )
             db.commit()

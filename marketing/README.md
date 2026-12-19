@@ -1,4 +1,6 @@
-# Histórico de marketing de VentaGO
+# Histórico de conversiones de firma de VentaGO
+
+GA4 y Search Console se consultan bajo demanda desde el equipo autorizado. El laboratorio no necesita credenciales de Google ni acceso a la base de producción.
 
 Servicio independiente de OCR. Requiere MySQL 8 del laboratorio y la red externa ya utilizada por el orquestador. No publica puertos. El arranque habitual del orquestador no activa este proyecto Compose.
 
@@ -6,8 +8,8 @@ Servicio independiente de OCR. Requiere MySQL 8 del laboratorio y la red externa
 
 1. Desde esta carpeta aplicar `schema.sql` con el administrador **del laboratorio**, incluso si MySQL ya tiene un volumen inicializado. Crear un usuario exclusivo `marketing_sync` con contraseña aleatoria y solo SELECT, INSERT y UPDATE sobre `ventago_marketing.*`. No reutilizar el usuario de OCR. Comprobar la conexión desde la red interna.
 2. Crear el directorio externo `MARKETING_ROOT`. Reservar `private/` y `backups/` al UID 10001 con modo 0700. Crear `reports/` con propietario 10001, grupo REPORT_GID y modo 0750. Permitir a quien distribuye los archivos atravesar el directorio padre y leer exclusivamente reports. No guardar datos ni credenciales en el checkout.
-3. Dentro de private, con modo 0400 y propietario 10001, instalar `mysql` con la contraseña y `newrelic` con la clave de lectura. Configurar `adc.json` como identidad de origen administrada que pueda obtener tokens solo para GOOGLE_READER. Usar federación o ADC autorizado por el operador. Si el proveedor de identidad requiere un archivo auxiliar, montarlo dentro de private y verificar su renovación. El lector requiere Viewer en la propiedad web de GA4 y Restricted en la propiedad de dominio de Search Console. Habilitar las API de datos, búsqueda e IAM Credentials. El recolector solicita un token de lectura distinto de cinco minutos para cada fuente. No copiar credenciales de Firebase, claves de firma, cuentas de administración ni el secreto de Measurement Protocol.
-4. Preparar la configuración fuera del repo a partir de `.env.example`. GA4_PROPERTY_ID es numérico y la propiedad debe reportar en America/Panama. NR_REGION admite us, eu o jp. Configurar NR_DAYS por debajo de la retención real de logs (29 por defecto). AGE_RECIPIENT es la clave pública age del custodio. Conservar la clave de descifrado separada del equipo. Asegurar renovación de credenciales y respaldo externo de los archivos cifrados.
+3. Dentro de private, con modo 0400 y propietario 10001, instalar `mysql` con la contraseña y `newrelic` con la clave de lectura.
+4. Fuera del repo completa los campos de `.env.example`. Usa el número de cuenta de New Relic, NR_REGION (us, eu o jp) y NR_DAYS entre 2 y 90, siempre por debajo de la retención comprobada (29 por defecto). AGE_RECIPIENT es la clave pública age del custodio. Mantén la clave privada fuera del equipo y una copia cifrada fuera del disco.
 
 ## Operación posterior a la aprobación
 
@@ -18,14 +20,11 @@ docker compose --env-file "$CONFIG" config -q
 docker compose --env-file "$CONFIG" build collector
 docker compose --env-file "$CONFIG" up -d collector
 docker compose --env-file "$CONFIG" logs --tail 30 collector
-docker compose --env-file "$CONFIG" run --rm collector refresh --report conversions
 ```
 
-La comprobación al iniciar y cada 15 minutos solo consulta proveedores cuando corresponde. La primera carga abarca 31 días de Google y la ventana configurada de conversiones. GA4 llega hasta ayer en Panamá y revisa tres días. Search Console llega hasta hace tres días del Pacífico, usa datos finales y revisa siete días. Conversiones consulta cada seis horas y revisa el día anterior y el actual. Todos los informes se recuperan de interrupciones a partir de su propio último día exitoso. Google avanza en lotes de hasta 31 días. Conversiones registra huecos si el desfase supera la ventana de logs. El histórico ya importado se conserva. No se deben interpretar días fuera de cobertura ni pérdidas de telemetría como ausencia de ventas.
+Al iniciar y cada hora se comprueba el último día guardado en MySQL. Una sola consulta agregada de New Relic por día exitoso recupera días cerrados hasta ayer en Panamá. Se vuelve a leer el último día guardado para incluir llegadas tardías. El primer arranque cubre NR_DAYS. Si el equipo estuvo apagado más tiempo, el intervalo perdido queda sin datos. Comprobar los avisos de huecos y la fecha publicada. Una respuesta incompleta, el límite de facetas o la pérdida total de un día conocido impiden avanzar el corte. Se reintenta a los 30 minutos. El bloqueo de MySQL evita ejecuciones simultáneas.
 
-El operador puede ejecutar `refresh` para forzar la ventana reciente de todos los informes o seleccionar uno con `--report`. Un bloqueo MySQL evita dos sincronizaciones simultáneas. Las respuestas parciales por errores de transporte o límites de facetas no adelantan el corte. Google puede limitar las filas. Los archivos indican esta condición. Verificar en logs que los nueve informes se actualizan y que los cortes y las copias avanzan. Ante un error solo se registra el nombre del informe y la clase de excepción. Una falla se reintenta después de 30 minutos.
-
-Compartir exclusivamente `reports/` en lectura o una réplica local protegida. Los agentes usan `VENTAGO_MARKETING_DIR` con la ruta absoluta a dicha carpeta. Cada documento `<report>/AAAA-MM-DD.json` contiene fecha, hora de extracción UTC, límite y filas agregadas. El nombre del informe y las categorías se validan otra vez al leer. No publicar esta carpeta en Internet. Para regenerarla desde la base usar `run --rm collector publish`.
+Para repetir toda la ventana disponible usar `docker compose --env-file "$CONFIG" run --rm collector refresh`. El día se reemplaza sin sumar de nuevo. Para republicar desde MySQL usar `publish` en lugar de `refresh`. Compartir únicamente `reports/conversions/AAAA-MM-DD.json` en lectura protegida. VENTAGO_MARKETING_DIR apunta a la ruta absoluta de reports o su réplica. Los datos contienen categorías, cantidades y centavos agregados, sin solicitantes ni expedientes.
 
 ## Copias y recuperación
 

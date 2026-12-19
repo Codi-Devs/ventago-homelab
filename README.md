@@ -58,6 +58,6 @@ Rollback:
 - No publicar puertos en `0.0.0.0`.
 - No copiar secretos al repo. `.env` local esta en `.gitignore`.
 
-## Histórico de marketing
+## Histórico de conversiones de firma
 
-[Colector de informes](marketing/README.md) con despliegue independiente y esquema local separado de OCR. El arranque habitual no lo activa.
+[Colector diario de conversiones](marketing/README.md) con despliegue independiente y esquema local separado de OCR. El arranque habitual no lo activa.
