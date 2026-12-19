@@ -60,4 +60,4 @@ Rollback:
 
 ## Histórico de conversiones de firma
 
-[Colector diario de conversiones](marketing/README.md) con despliegue independiente y esquema local separado de OCR. El arranque habitual no lo activa.
+[Colector diario de conversiones](marketing/README.md) con perfil opcional `marketing` del mismo Compose y esquema local separado de OCR. El arranque habitual no lo activa.

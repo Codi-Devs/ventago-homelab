@@ -1,3 +1,4 @@
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -19,6 +20,13 @@ def payment(n):
     return dict(
         event="paid", channel="google", campaign="none", count=n, baseCents=n * 6000, taxCents=n * 420
     )
+
+
+class CatalogContract(unittest.TestCase):
+    def test_shared_catalog(self):
+        # Change the contract and its digest together in homelab, IT and marketing-ops.
+        raw = Path(__file__).with_name("catalog.py").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), "bc99648f4db373195e6c0b12797f0830dc5be5a306c152fe4ffeb04d474704ff")
 
 
 class Collector(unittest.TestCase):
